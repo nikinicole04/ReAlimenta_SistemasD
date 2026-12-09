@@ -1,0 +1,172 @@
+# Topología objetivo de producción (sección 3 del documento de diseño):
+# 3 nodos Docker Swarm (managers con Raft), RabbitMQ en clúster con colas quorum,
+# PostgreSQL primario + réplica síncrona con Patroni sobre etcd (3 miembros), 2 réplicas de cada servicio.
+#
+# Preparación (una vez):
+#   docker swarm init / docker swarm join --token ... (3 managers)
+#   docker node update --label-add zona=a <nodo1>; zona=b <nodo2>; zona=c <nodo3>
+#   ./deploy/crear-secretos.sh
+#   docker build -t realimenta/servicio:1.0 . && docker build -t realimenta/panel:1.0 ./panel
+#   docker build -t realimenta/patroni:1.0 ./deploy/patroni
+#   docker stack deploy -c deploy/stack.yml realimenta
+
+x-node: &node
+  image: realimenta/servicio:1.0
+  networks: [interna]
+  secrets: [jwt_secret, whatsapp_token, whatsapp_app_secret, db_url, amqp_url, ca_cert, servicio_cert, servicio_key]
+  environment: &entorno
+    AMQP_CA_FILE: /run/secrets/ca_cert                # mTLS con RabbitMQ (mecanismo EXTERNAL)
+    AMQP_CERT_FILE: /run/secrets/servicio_cert
+    AMQP_KEY_FILE: /run/secrets/servicio_key
+    DATABASE_URL_FILE: /run/secrets/db_url
+    AMQP_URL_FILE: /run/secrets/amqp_url
+    JWT_SECRET_FILE: /run/secrets/jwt_secret
+    WHATSAPP_TOKEN_FILE: /run/secrets/whatsapp_token
+    WHATSAPP_APP_SECRET_FILE: /run/secrets/whatsapp_app_secret
+    WHATSAPP_API_URL: https://graph.facebook.com/v21.0
+    NODE_NAME: "{{.Node.Hostname}}"
+
+x-2-replicas: &dos
+  replicas: 2
+  placement: { max_replicas_per_node: 1 }          # nunca dos réplicas en el mismo nodo
+  update_config: { parallelism: 1, order: start-first, failure_action: rollback }  # sin corte de servicio
+  restart_policy: { condition: any, delay: 2s }
+
+services:
+  # ---------- Borde ----------
+  nginx:
+    image: realimenta/panel:1.0
+    networks: [interna]
+    ports: [{ target: 443, published: 443, mode: host }, { target: 80, published: 80, mode: host }]
+    configs: [{ source: nginx_conf, target: /etc/nginx/conf.d/default.conf }]
+    secrets: [tls_cert, tls_key]
+    deploy: { mode: global }                          # una instancia por nodo; el DNS público apunta a los 3
+
+  # ---------- Servicios propios ----------
+  api:
+    <<: *node
+    environment: { <<: *entorno, SERVICIO: api }
+    deploy: *dos
+    healthcheck: { test: ["CMD", "wget", "-qO-", "http://localhost:3000/salud"], interval: 10s, timeout: 2s, retries: 3 }
+  asignador:
+    <<: *node
+    environment: { <<: *entorno, SERVICIO: asignador }
+    deploy: *dos
+  emisor:
+    <<: *node
+    environment: { <<: *entorno, SERVICIO: emisor }
+    deploy: *dos
+
+  # ---------- RabbitMQ: clúster de 3 nodos (colas quorum = Raft) ----------
+  rabbitmq-1: &rabbit
+    image: rabbitmq:3.13-management-alpine
+    hostname: rabbitmq-1
+    networks: [interna]
+    environment: { RABBITMQ_ERLANG_COOKIE_FILE: /run/secrets/erlang_cookie, RABBITMQ_NODENAME: rabbit@rabbitmq-1 }
+    secrets: [erlang_cookie, rabbitmq_definiciones, tls_cert, tls_key, ca_cert]
+    configs: [{ source: rabbitmq_conf, target: /etc/rabbitmq/rabbitmq.conf }]
+    volumes: [rmq1:/var/lib/rabbitmq]
+    deploy: { placement: { constraints: [node.labels.zona == a] } }
+  rabbitmq-2:
+    <<: *rabbit
+    hostname: rabbitmq-2
+    environment: { RABBITMQ_ERLANG_COOKIE_FILE: /run/secrets/erlang_cookie, RABBITMQ_NODENAME: rabbit@rabbitmq-2 }
+    volumes: [rmq2:/var/lib/rabbitmq]
+    deploy: { placement: { constraints: [node.labels.zona == b] } }
+  rabbitmq-3:
+    <<: *rabbit
+    hostname: rabbitmq-3
+    environment: { RABBITMQ_ERLANG_COOKIE_FILE: /run/secrets/erlang_cookie, RABBITMQ_NODENAME: rabbit@rabbitmq-3 }
+    volumes: [rmq3:/var/lib/rabbitmq]
+    deploy: { placement: { constraints: [node.labels.zona == c] } }
+
+  # ---------- etcd: registro distribuido y árbitro del primario (Raft, quórum 2 de 3) ----------
+  etcd-1: &etcd
+    image: quay.io/coreos/etcd:v3.5.17
+    hostname: etcd-1
+    networks: [interna]
+    command: >
+      etcd --name etcd-1 --data-dir /etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-1:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-1:2380
+      --initial-cluster etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380 --initial-cluster-state new
+    volumes: [etcd1:/etcd]
+    deploy: { placement: { constraints: [node.labels.zona == a] } }
+  etcd-2:
+    <<: *etcd
+    hostname: etcd-2
+    command: >
+      etcd --name etcd-2 --data-dir /etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-2:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-2:2380
+      --initial-cluster etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380 --initial-cluster-state new
+    volumes: [etcd2:/etcd]
+    deploy: { placement: { constraints: [node.labels.zona == b] } }
+  etcd-3:
+    <<: *etcd
+    hostname: etcd-3
+    command: >
+      etcd --name etcd-3 --data-dir /etcd --listen-client-urls http://0.0.0.0:2379 --advertise-client-urls http://etcd-3:2379
+      --listen-peer-urls http://0.0.0.0:2380 --initial-advertise-peer-urls http://etcd-3:2380
+      --initial-cluster etcd-1=http://etcd-1:2380,etcd-2=http://etcd-2:2380,etcd-3=http://etcd-3:2380 --initial-cluster-state new
+    volumes: [etcd3:/etcd]
+    deploy: { placement: { constraints: [node.labels.zona == c] } }
+
+  # ---------- PostgreSQL con Patroni (primario + réplica síncrona) ----------
+  pg-1: &pg
+    image: realimenta/patroni:1.0
+    hostname: pg-1
+    networks: [interna]
+    environment: { PATRONI_NAME: pg-1, PATRONI_RESTAPI_CONNECT_ADDRESS: "pg-1:8008", PATRONI_POSTGRESQL_CONNECT_ADDRESS: "pg-1:5432" }
+    secrets: [pg_superusuario, pg_replicacion, pg_app]
+    volumes: [pg1:/home/postgres/data]
+    deploy: { placement: { constraints: [node.labels.zona == a] } }
+  pg-2:
+    <<: *pg
+    hostname: pg-2
+    environment: { PATRONI_NAME: pg-2, PATRONI_RESTAPI_CONNECT_ADDRESS: "pg-2:8008", PATRONI_POSTGRESQL_CONNECT_ADDRESS: "pg-2:5432" }
+    volumes: [pg2:/home/postgres/data]
+    deploy: { placement: { constraints: [node.labels.zona == b] } }
+
+  # "postgres-primary": nombre lógico que siempre apunta al primario vigente (descubrimiento, sección 6)
+  postgres-primary:
+    image: haproxy:3.0-alpine
+    networks: [interna]
+    configs: [{ source: haproxy_cfg, target: /usr/local/etc/haproxy/haproxy.cfg }]
+    deploy: { mode: global }
+
+  # ---------- Observabilidad (fuera de la ruta crítica) ----------
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    networks: [interna]
+    configs: [{ source: prometheus_yml, target: /etc/prometheus/prometheus.yml }]
+    deploy: { placement: { constraints: [node.labels.zona == c] } }
+
+networks:
+  interna:
+    driver: overlay
+    driver_opts: { encrypted: "true" }               # IPsec entre nodos (Zero Trust, sección 8)
+    attachable: false
+
+configs:
+  nginx_conf: { file: ./nginx/produccion.conf }
+  rabbitmq_conf: { file: ./rabbitmq/rabbitmq.conf }
+  haproxy_cfg: { file: ./haproxy/haproxy.cfg }
+  prometheus_yml: { file: ./prometheus.yml }
+
+secrets:
+  jwt_secret: { external: true }
+  whatsapp_token: { external: true }
+  whatsapp_app_secret: { external: true }
+  db_url: { external: true }
+  amqp_url: { external: true }
+  erlang_cookie: { external: true }
+  rabbitmq_definiciones: { external: true }
+  pg_superusuario: { external: true }
+  pg_replicacion: { external: true }
+  pg_app: { external: true }
+  tls_cert: { external: true }
+  tls_key: { external: true }
+  ca_cert: { external: true }
+  servicio_cert: { external: true }
+  servicio_key: { external: true }
+
+volumes: { rmq1: {}, rmq2: {}, rmq3: {}, etcd1: {}, etcd2: {}, etcd3: {}, pg1: {}, pg2: {} }

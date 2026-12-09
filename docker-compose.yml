@@ -1,0 +1,72 @@
+# Entorno de desarrollo y demostración en un solo equipo (piloto mínimo del Anexo A).
+#   docker compose up --build
+#   Panel: http://localhost:8080   Simulador de WhatsApp: http://localhost:4000   RabbitMQ: http://localhost:15672
+name: realimenta
+
+x-servicio: &servicio
+  build: .
+  restart: unless-stopped
+  environment: &entorno
+    DATABASE_URL: postgres://realimenta:realimenta@postgres:5432/realimenta
+    AMQP_URL: amqp://realimenta:realimenta@rabbitmq:5672
+    JWT_SECRET: ${JWT_SECRET:-solo-para-desarrollo}
+    WHATSAPP_API_URL: ${WHATSAPP_API_URL:-http://whatsapp-mock:4000/v21.0}
+    WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-token-de-prueba}
+    WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-secreto-de-prueba}
+    WHATSAPP_VERIFY_TOKEN: ${WHATSAPP_VERIFY_TOKEN:-verificacion-de-prueba}
+    WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-000000000000000}
+    VENTANA_LARGA_MS: ${VENTANA_LARGA_MS:-1200000}
+    VENTANA_CORTA_MS: ${VENTANA_CORTA_MS:-300000}
+  depends_on:
+    rabbitmq: { condition: service_healthy }
+    db-init: { condition: service_completed_successfully }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: realimenta, POSTGRES_PASSWORD: realimenta, POSTGRES_DB: realimenta }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "realimenta"], interval: 5s, retries: 10 }
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    environment: { RABBITMQ_DEFAULT_USER: realimenta, RABBITMQ_DEFAULT_PASS: realimenta }
+    ports: ["15672:15672"]
+    volumes: [rmqdata:/var/lib/rabbitmq]
+    healthcheck: { test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"], interval: 5s, retries: 20 }
+
+  db-init:
+    build: .
+    command: ["node", "scripts/db-init.js"]
+    environment: { DATABASE_URL: postgres://realimenta:realimenta@postgres:5432/realimenta }
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
+  api:
+    <<: *servicio
+    environment: { <<: *entorno, SERVICIO: api }
+    deploy: { replicas: 2 }
+
+  asignador:
+    <<: *servicio
+    environment: { <<: *entorno, SERVICIO: asignador }
+    deploy: { replicas: 2 }   # una activa y otra en espera (consumidor activo único)
+
+  emisor:
+    <<: *servicio
+    environment: { <<: *entorno, SERVICIO: emisor }
+    deploy: { replicas: 2 }
+
+  whatsapp-mock:
+    build: .
+    environment: { SERVICIO: whatsapp-mock, PORT: "4000", WEBHOOK_URL: http://panel/webhook/whatsapp, WHATSAPP_APP_SECRET: "${WHATSAPP_APP_SECRET:-secreto-de-prueba}" }
+    ports: ["4000:4000"]
+
+  panel:
+    build: ./panel
+    ports: ["8080:80"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  rmqdata:

@@ -1,0 +1,34 @@
+scope: realimenta
+namespace: /service/
+restapi:
+  listen: 0.0.0.0:8008
+etcd3:
+  hosts: etcd-1:2379,etcd-2:2379,etcd-3:2379
+bootstrap:
+  dcs:
+    ttl: 30                    # lease de liderazgo (sección 5.2)
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 0
+    synchronous_mode: true     # RPO 0 para asignaciones y actas
+    synchronous_mode_strict: false
+    postgresql:
+      use_pg_rewind: true      # la antigua primaria se reincorpora como réplica
+      parameters:
+        synchronous_commit: "on"
+        wal_level: replica
+        hot_standby: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+  initdb: [{ encoding: UTF8 }, data-checksums]
+  pg_hba:
+    - hostssl replication replicador 0.0.0.0/0 scram-sha-256
+    - hostssl all all 0.0.0.0/0 scram-sha-256
+    - host all all 0.0.0.0/0 scram-sha-256
+postgresql:
+  listen: 0.0.0.0:5432
+  data_dir: /home/postgres/data/pg
+  authentication:
+    superuser: { username: postgres }
+    replication: { username: replicador }
+tags: { nofailover: false, noloadbalance: false }

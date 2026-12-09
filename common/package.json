@@ -1,0 +1,6 @@
+{
+  "name": "@realimenta/common",
+  "version": "1.0.0",
+  "main": "src/index.js",
+  "dependencies": { "amqplib": "^0.10.9", "pg": "^8.23.1", "pino": "^9.14.0" }
+}

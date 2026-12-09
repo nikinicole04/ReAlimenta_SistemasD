@@ -1,0 +1,14 @@
+{
+  "_comentario": "Un usuario por servicio con el mínimo privilegio (sección 8.2). El nombre coincide con el CN del certificado del servicio.",
+  "vhosts": [{ "name": "/" }],
+  "users": [
+    { "name": "api", "password_hash": "", "tags": "" },
+    { "name": "asignador", "password_hash": "", "tags": "" },
+    { "name": "emisor", "password_hash": "", "tags": "" }
+  ],
+  "permissions": [
+    { "user": "api", "vhost": "/", "configure": "^(realimenta|lote\\..*|whatsapp\\..*|ofertas\\..*|jerarquia\\..*|reintento\\..*|fallidos)$", "write": "^realimenta$", "read": "^$" },
+    { "user": "asignador", "vhost": "/", "configure": "^(realimenta|lote\\..*|whatsapp\\..*|ofertas\\..*|jerarquia\\..*|reintento\\..*|fallidos)$", "write": "^realimenta$", "read": "^(lote\\.registrado|whatsapp\\.entrada|ofertas\\.vencidas)$" },
+    { "user": "emisor", "vhost": "/", "configure": "^(realimenta|lote\\..*|whatsapp\\..*|ofertas\\..*|jerarquia\\..*|reintento\\..*|fallidos)$", "write": "^realimenta$", "read": "^whatsapp\\.salida$" }
+  ]
+}

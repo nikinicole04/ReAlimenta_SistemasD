@@ -1,0 +1,1 @@
+{ "name": "@realimenta/scripts", "private": true, "dependencies": { "@realimenta/common": "1.0.0" } }
