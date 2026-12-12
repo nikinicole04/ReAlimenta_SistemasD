@@ -1,5 +1,7 @@
 # ReAlimenta
 
+[![CI](https://github.com/nikinicole04/ReAlimenta_SistemasD/actions/workflows/ci.yml/badge.svg)](https://github.com/nikinicole04/ReAlimenta_SistemasD/actions/workflows/ci.yml)
+
 Sistema distribuido orientado a mensajes que asigna los excedentes alimentarios de un supermercado a la fundación que **más los necesita**, con ofertas y aceptación por la API oficial de WhatsApp y coordinación asíncrona con RabbitMQ.
 
 Proyecto integrador de **Sistemas Distribuidos**, Universidad de Las Américas (UDLA).
